@@ -235,6 +235,6 @@ func errorText(_ code: String?) -> String {
     "timeout": "查询超时", "dns": "域名解析失败", "connection": "连接失败", "tls": "安全连接失败", "http": "服务返回错误",
     "authentication": "需要网络或代理认证", "oversized": "服务响应过长", "invalidAddress": "服务返回了无效地址",
     "familyMismatch": "服务返回地址族不符", "redirect": "服务重定向已拒绝", "cachedResponse": "缓存响应未用于更新确认",
-    "cancelled": "检查已取消",
+    "cancelled": "检查已取消", "noEndpoint": "未配置查询端点",
   ][code] ?? code
 }

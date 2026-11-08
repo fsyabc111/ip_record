@@ -4,6 +4,9 @@ import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
+  private var appVersion: String {
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.1"
+  }
   @ObservedObject var model: AppModel
   var body: some View {
     Form {
@@ -75,9 +78,9 @@ struct SettingsView: View {
         }
       }
       Section("关于") {
-        Text("IP Record 1.0.0 · Apple Silicon")
+        Text("IP Record \(appVersion) · Apple Silicon")
         Text(ProcessInfo.processInfo.operatingSystemVersionString).font(.caption)
-        Text("单进程原生菜单栏应用。公网发现仅访问 ipify；归属查询、配置和历史留在本机。DNS、代理和网关只是系统配置视图。").font(.caption)
+        Text("单进程原生菜单栏应用。公网发现访问 ipify 及其备用回显端点；归属查询、配置和历史留在本机。DNS、代理和网关只是系统配置视图。").font(.caption)
           .foregroundStyle(.secondary)
       }
     }.formStyle(.grouped).frame(minWidth: 540, minHeight: 600)
@@ -92,7 +95,7 @@ struct WelcomeView: View {
       Image(systemName: "network").font(.system(size: 36)).foregroundStyle(.tint)
       Text("开始使用 IP Record").font(.title2.bold())
       Text("应用静默留在菜单栏，每约 5 分钟及网络变化时检查公网与本机地址。关闭历史或设置窗口会继续记录，明确退出才停止。")
-      Text("公网查询需访问 ipify，并沿用系统网络和代理。归属地通过捆绑数据库离线估计；网络配置与长期历史保存在这台 Mac。")
+      Text("公网查询访问 ipify 及其备用回显端点，并沿用系统网络和代理。归属地通过捆绑数据库离线估计；网络配置与长期历史保存在这台 Mac。")
       Toggle("登录时启动", isOn: $login)
       Text("随时可以暂停；暂停会在下次登录保留。没有通知、定位、抓包或云同步。").font(.caption).foregroundStyle(.secondary)
       HStack {

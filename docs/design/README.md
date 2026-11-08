@@ -57,7 +57,7 @@
 | 菜单与窗口 | AppKit `NSStatusItem`；SwiftUI 内容承载于 `NSPopover`、`NSWindow` | 待菜单及焦点实机验收 |
 | 调度 | 系统事件＋5 分钟宽容定时器，睡眠不唤醒 | 待实现 |
 | 网络信息 | `NWPathMonitor`、`getifaddrs`、公开 SystemConfiguration | 可读取范围已核实；真实配置切换待验收 |
-| 公网检查 | 默认系统配置的短时 `URLSession`，分族 HTTPS ipify 端点 | 文档已核实；当前网络可达性未实测 |
+| 公网检查 | 默认系统配置的短时 `URLSession`，分族 HTTPS 端点：首选 ipify、失败回退 icanhazip | 2026-11-08 本机实测首选 IPv4 入口被阻断、回退确认成功；其他网络与长期可用性未验收 |
 | 本地归属 | 官方 ip2region C 读取器，Swift 封装，串行文件读取 | Python 查询已验证；Swift/C 未验证 |
 | 历史 | 系统 SQLite3，单写入执行域，事务和版本迁移 | 待实现 |
 | 构建／安装 | SwiftPM＋打包脚本＋本地签名，固定安装至 `~/Applications/IP Record.app` | CLT 已存在；打包／签名待验收 |

@@ -6,7 +6,13 @@ public enum Family: Int, Codable, Sendable, CaseIterable {
   case v4 = 4
   case v6 = 6
   public var label: String { self == .v4 ? "IPv4" : "IPv6" }
-  public var endpoint: String { self == .v4 ? "https://api.ipify.org" : "https://api6.ipify.org" }
+  /// 首选端点在首位；只有首选失败才尝试后续端点。全部为纯文本单地址回显端点。
+  public var endpoints: [String] {
+    self == .v4
+      ? ["https://api.ipify.org", "https://ipv4.icanhazip.com"]
+      : ["https://api6.ipify.org", "https://ipv6.icanhazip.com"]
+  }
+  public var endpoint: String { endpoints[0] }
 }
 public struct IPAddress: Codable, Hashable, Sendable {
   public let text: String
@@ -213,7 +219,8 @@ public struct ProbeResult: Codable, Equatable, Sendable {
   public var lastKnown: KnownAddress?
   public init(
     family: Family, status: String, address: IPAddress? = nil, error: String? = nil,
-    httpStatus: Int? = nil, startedAt: Date = Date(), completedAt: Date = Date()
+    httpStatus: Int? = nil, startedAt: Date = Date(), completedAt: Date = Date(),
+    endpoint: String? = nil
   ) {
     self.family = family
     self.status = status
@@ -222,7 +229,7 @@ public struct ProbeResult: Codable, Equatable, Sendable {
     self.httpStatus = httpStatus
     self.startedAt = startedAt
     self.completedAt = completedAt
-    endpoint = family.endpoint
+    self.endpoint = endpoint ?? family.endpoint
   }
   public var signaturePart: String {
     [status, address?.text ?? "", error ?? "", httpStatus.map(String.init) ?? ""].joined(

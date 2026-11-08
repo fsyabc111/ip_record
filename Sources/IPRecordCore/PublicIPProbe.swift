@@ -2,19 +2,45 @@ import Foundation
 
 public protocol IPProbing: Sendable { func probe(_ family: Family) async -> ProbeResult }
 public struct PublicIPProbe: IPProbing {
+  public typealias Endpoints = @Sendable (Family) -> [String]
   private let configuration: @Sendable () -> URLSessionConfiguration
+  private let endpoints: Endpoints
   public init(
     configuration: @escaping @Sendable () -> URLSessionConfiguration = {
       URLSessionConfiguration.ephemeral
-    }
-  ) { self.configuration = configuration }
+    },
+    endpoints: @escaping Endpoints = { $0.endpoints }
+  ) {
+    self.configuration = configuration
+    self.endpoints = endpoints
+  }
+  /// 按顺序尝试候选端点：只有前一个失败才请求下一个，返回首个确认结果或最后一个失败结果。
   public func probe(_ family: Family) async -> ProbeResult {
-    let request = ProbeRequest(family: family, configuration: configuration())
-    return await withTaskCancellationHandler {
-      await request.run()
-    } onCancel: {
-      request.cancel()
+    let candidates = endpoints(family)
+    guard !candidates.isEmpty else {
+      return ProbeResult(family: family, status: "failed", error: "noEndpoint")
     }
+    var last: ProbeResult?
+    for endpoint in candidates {
+      if Task.isCancelled {
+        return last
+          ?? ProbeResult(
+            family: family, status: "cancelled", error: "cancelled", endpoint: endpoint)
+      }
+      let request = ProbeRequest(
+        family: family, endpoint: endpoint, configuration: configuration())
+      let result = await withTaskCancellationHandler {
+        await request.run()
+      } onCancel: {
+        request.cancel()
+      }
+      if result.status == "confirmed" || result.status == "cancelled" { return result }
+      last = result
+      if Task.isCancelled { return result }
+    }
+    return last
+      ?? ProbeResult(
+        family: family, status: "failed", error: "connection", endpoint: candidates[0])
   }
   public static func validate(_ data: Data, family: Family) -> (IPAddress?, String?) {
     guard data.count <= 1024 else { return (nil, "oversized") }
@@ -29,6 +55,7 @@ public struct PublicIPProbe: IPProbing {
 private final class ProbeRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   private let lock = NSLock()
   private let family: Family
+  private let endpoint: String
   private let configuration: URLSessionConfiguration
   private var continuation: CheckedContinuation<ProbeResult, Never>?
   private var session: URLSession?
@@ -40,8 +67,9 @@ private final class ProbeRequest: NSObject, URLSessionDataDelegate, @unchecked S
   private var failure: String?
   private var httpStatus: Int?
   private let started = Date()
-  init(family: Family, configuration: URLSessionConfiguration) {
+  init(family: Family, endpoint: String, configuration: URLSessionConfiguration) {
     self.family = family
+    self.endpoint = endpoint
     self.configuration = configuration
   }
   func run() async -> ProbeResult {
@@ -51,7 +79,8 @@ private final class ProbeRequest: NSObject, URLSessionDataDelegate, @unchecked S
         lock.unlock()
         continuation.resume(
           returning: .init(
-            family: family, status: "cancelled", error: "cancelled", startedAt: started))
+            family: family, status: "cancelled", error: "cancelled", startedAt: started,
+            endpoint: endpoint))
         return
       }
       self.continuation = continuation
@@ -68,7 +97,7 @@ private final class ProbeRequest: NSObject, URLSessionDataDelegate, @unchecked S
       let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
       self.session = session
       var request = URLRequest(
-        url: URL(string: family.endpoint)!, cachePolicy: .reloadIgnoringLocalCacheData,
+        url: URL(string: endpoint)!, cachePolicy: .reloadIgnoringLocalCacheData,
         timeoutInterval: 6)
       request.setValue("no-cache, no-store, max-age=0", forHTTPHeaderField: "Cache-Control")
       request.setValue("no-cache", forHTTPHeaderField: "Pragma")
@@ -103,7 +132,7 @@ private final class ProbeRequest: NSObject, URLSessionDataDelegate, @unchecked S
       status: finalError == nil
         ? "confirmed" : (finalError == "cancelled" ? "cancelled" : "failed"),
       address: finalError == nil ? parsed.0 : nil, error: finalError, httpStatus: httpStatus,
-      startedAt: started, completedAt: Date())
+      startedAt: started, completedAt: Date(), endpoint: endpoint)
     if finalError == nil,
       let text = String(data: body, encoding: .utf8)?.trimmingCharacters(
         in: CharacterSet(charactersIn: " \t\r\n\u{0b}\u{0c}")), text != result.address?.text
