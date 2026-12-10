@@ -188,21 +188,178 @@ public struct GeoResult: Codable, Equatable, Sendable {
     return names.isEmpty ? "归属地未知" : names.joined(separator: " · ")
   }
 }
+public enum IPNetworkType: String, Codable, Equatable, Sendable, CaseIterable {
+  case residential
+  case mobile
+  case datacenter
+  case proxy
+  case unknown
+  public var label: String {
+    switch self {
+    case .residential: "家用宽带"
+    case .mobile: "移动网络"
+    case .datacenter: "机房 IP"
+    case .proxy: "代理／VPN"
+    case .unknown: "类型未知"
+    }
+  }
+  public var shortLabel: String {
+    switch self {
+    case .residential: "家宽"
+    case .mobile: "移动"
+    case .datacenter: "机房"
+    case .proxy: "代理"
+    case .unknown: "未知"
+    }
+  }
+}
+public enum PurityColorTier: String, Codable, Equatable, Sendable {
+  case green
+  case yellow
+  case red
+  public init?(score: Int) {
+    switch score {
+    case 80...100: self = .green
+    case 50..<80: self = .yellow
+    case 0..<50: self = .red
+    default: return nil
+    }
+  }
+}
+public enum QualityProviderMode: String, Codable, Equatable, Sendable, CaseIterable {
+  case auto
+  case ippure
+  case ipquery
+  case ipapi
+  public var label: String {
+    switch self {
+    case .auto: "自动主备（IPPure 优先，回退 IPQuery／ipapi.is）"
+    case .ippure: "仅 IPPure（my.ippure.com）"
+    case .ipquery: "仅 IPQuery（api.ipquery.io）"
+    case .ipapi: "仅 ipapi.is（需 API Key）"
+    }
+  }
+}
+public struct QualityConfig: Codable, Equatable, Sendable {
+  public var enabled: Bool
+  public var mode: QualityProviderMode
+  public var ipapiKey: String
+  public init(enabled: Bool = true, mode: QualityProviderMode = .auto, ipapiKey: String = "") {
+    self.enabled = enabled
+    self.mode = mode
+    self.ipapiKey = ipapiKey
+  }
+}
+public struct IPQualityResult: Codable, Equatable, Sendable {
+  public var status: String
+  public var provider: String
+  public var endpoint: String?
+  public var networkType: IPNetworkType?
+  public var purityScore: Int?
+  public var fraudScore: Int?
+  public var isResidential: Bool?
+  public var isDatacenter: Bool?
+  public var isMobile: Bool?
+  public var isProxy: Bool?
+  public var isVPN: Bool?
+  public var isTor: Bool?
+  public var isAbuser: Bool?
+  public var isBroadcast: Bool?
+  public var asn: String?
+  public var organization: String?
+  public var error: String?
+  public var httpStatus: Int?
+  public var checkedAt: Date
+  public init(
+    status: String, provider: String, endpoint: String? = nil, networkType: IPNetworkType? = nil,
+    purityScore: Int? = nil, fraudScore: Int? = nil, isResidential: Bool? = nil,
+    isDatacenter: Bool? = nil, isMobile: Bool? = nil, isProxy: Bool? = nil, isVPN: Bool? = nil,
+    isTor: Bool? = nil, isAbuser: Bool? = nil, isBroadcast: Bool? = nil, asn: String? = nil,
+    organization: String? = nil, error: String? = nil, httpStatus: Int? = nil,
+    checkedAt: Date = Date()
+  ) {
+    self.status = status
+    self.provider = provider
+    self.endpoint = endpoint
+    self.networkType = networkType
+    self.purityScore = purityScore
+    self.fraudScore = fraudScore
+    self.isResidential = isResidential
+    self.isDatacenter = isDatacenter
+    self.isMobile = isMobile
+    self.isProxy = isProxy
+    self.isVPN = isVPN
+    self.isTor = isTor
+    self.isAbuser = isAbuser
+    self.isBroadcast = isBroadcast
+    self.asn = asn
+    self.organization = organization
+    self.error = error
+    self.httpStatus = httpStatus
+    self.checkedAt = checkedAt
+  }
+  public var purityGrade: String {
+    guard let purityScore else { return "未评分" }
+    switch purityScore {
+    case 90...100: return "极纯净"
+    case 70..<90: return "较纯净"
+    case 40..<70: return "一般／存疑"
+    default: return "风险较高"
+    }
+  }
+  public var providerDisplayName: String {
+    switch provider {
+    case "ippure": "IPPure"
+    case "ipquery": "IPQuery"
+    case "ipapi.is": "ipapi.is"
+    default: provider
+    }
+  }
+  public var attributeBadges: [String] {
+    var items: [String] = []
+    if let isBroadcast { items.append(isBroadcast ? "广播 IP" : "原生 IP") }
+    if isVPN == true { items.append("VPN") }
+    if isProxy == true { items.append("代理") }
+    if isTor == true { items.append("Tor") }
+    if isAbuser == true { items.append("滥用记录") }
+    return items
+  }
+  public var compactSummary: String {
+    guard status == "confirmed" else { return "—" }
+    let typeText = networkType?.shortLabel ?? "未知"
+    if let purityScore { return "\(typeText) · \(purityScore)" }
+    return typeText
+  }
+  public var searchTokens: [String] {
+    var tokens: [String] = []
+    if let networkType {
+      tokens.append(networkType.label)
+      tokens.append(networkType.shortLabel)
+    }
+    if let asn { tokens.append(asn) }
+    if let organization { tokens.append(organization) }
+    if status == "confirmed" { tokens.append(providerDisplayName) }
+    tokens.append(contentsOf: attributeBadges)
+    return tokens
+  }
+}
 public struct KnownAddress: Codable, Equatable, Sendable {
   public var address: IPAddress
   public var confirmedAt: Date
   public var contextID: String
   public var endpoint: String
   public var geo: GeoResult?
+  public var quality: IPQualityResult?
   public init(
     address: IPAddress, confirmedAt: Date, contextID: String, endpoint: String,
-    geo: GeoResult? = nil
+    geo: GeoResult? = nil, quality: IPQualityResult? = nil
   ) {
     self.address = address
     self.confirmedAt = confirmedAt
     self.contextID = contextID
     self.endpoint = endpoint
     self.geo = geo
+    self.quality = quality
   }
 }
 public struct ProbeResult: Codable, Equatable, Sendable {
@@ -216,6 +373,7 @@ public struct ProbeResult: Codable, Equatable, Sendable {
   public var completedAt: Date
   public var endpoint: String
   public var geo: GeoResult?
+  public var quality: IPQualityResult? = nil
   public var lastKnown: KnownAddress?
   public init(
     family: Family, status: String, address: IPAddress? = nil, error: String? = nil,
@@ -273,7 +431,7 @@ public struct Observation: Codable, Equatable, Sendable {
     if p.status == "confirmed", let address = p.address {
       return KnownAddress(
         address: address, confirmedAt: p.completedAt, contextID: contextID, endpoint: p.endpoint,
-        geo: p.geo)
+        geo: p.geo, quality: p.quality)
     }
     return p.lastKnown
   }
@@ -281,9 +439,11 @@ public struct Observation: Codable, Equatable, Sendable {
     let geo = [v4.geo, v6.geo].compactMap { $0 }.flatMap {
       [$0.country, $0.province, $0.city, $0.isp, $0.countryCode, $0.location].compactMap { $0 }
     }
+    let quality = [v4.quality, v6.quality].compactMap { $0 }.flatMap { $0.searchTokens }
     return
       ([v4.address?.text, v6.address?.text].compactMap { $0 }
-      + network.addresses.flatMap { [$0.interface, $0.ip.text] } + geo).joined(separator: " ")
+      + network.addresses.flatMap { [$0.interface, $0.ip.text] } + geo + quality).joined(
+        separator: " ")
   }
   public func changes(from old: Observation?) -> [String] {
     guard let old else { return ["观测起点"] }

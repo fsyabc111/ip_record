@@ -359,12 +359,45 @@ public actor HistoryStore {
           ])
         active = sqlite3_last_insert_rowid(db.db)
       } else if let active {
-        try db.execute(
-          "UPDATE history_records SET last_checked_at=?,confirmed_v4_at=?,confirmed_v6_at=? WHERE id=? AND closed_at IS NULL AND kind='state'",
-          [
-            milliseconds(observation.completedAt), optionalDate(c4), optionalDate(c6),
-            .integer(active),
-          ])
+        let shouldBackfill =
+          (observation.v4.quality?.status == "confirmed"
+            && current?.observation.v4.quality?.status != "confirmed")
+          || (observation.v6.quality?.status == "confirmed"
+            && current?.observation.v6.quality?.status != "confirmed")
+        if shouldBackfill,
+          let row = try db.rows(
+            "SELECT snapshot_json FROM history_records WHERE id=? AND kind='state'",
+            [.integer(active)]
+          ).first,
+          let snapshotText = row["snapshot_json"],
+          var firstObs = try? jsonDecoder().decode(Observation.self, from: Data(snapshotText.utf8))
+        {
+          if firstObs.v4.address == observation.v4.address,
+            observation.v4.quality?.status == "confirmed",
+            firstObs.v4.quality?.status != "confirmed"
+          {
+            firstObs.v4.quality = observation.v4.quality
+          }
+          if firstObs.v6.address == observation.v6.address,
+            observation.v6.quality?.status == "confirmed",
+            firstObs.v6.quality?.status != "confirmed"
+          {
+            firstObs.v6.quality = observation.v6.quality
+          }
+          try db.execute(
+            "UPDATE history_records SET last_checked_at=?,confirmed_v4_at=?,confirmed_v6_at=?,snapshot_json=?,search_text=? WHERE id=? AND closed_at IS NULL AND kind='state'",
+            [
+              milliseconds(observation.completedAt), optionalDate(c4), optionalDate(c6),
+              .text(try encodeString(firstObs)), .text(firstObs.searchText), .integer(active),
+            ])
+        } else {
+          try db.execute(
+            "UPDATE history_records SET last_checked_at=?,confirmed_v4_at=?,confirmed_v6_at=? WHERE id=? AND closed_at IS NULL AND kind='state'",
+            [
+              milliseconds(observation.completedAt), optionalDate(c4), optionalDate(c6),
+              .integer(active),
+            ])
+        }
       }
       try db.execute(
         "INSERT INTO current_state(id,active_state_record_id,payload_json,signature,saved_at) VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET active_state_record_id=excluded.active_state_record_id,payload_json=excluded.payload_json,signature=excluded.signature,saved_at=excluded.saved_at",
@@ -380,6 +413,52 @@ public actor HistoryStore {
     baseline = false
     if create { suppressed = false }
     let state = SavedState(observation: observation, activeRecordID: active, savedAt: savedAt)
+    current = state
+    return state
+  }
+  public func updateQuality(
+    v4: IPQualityResult?, v6: IPQualityResult?, isValid: @Sendable () -> Bool = { true }
+  ) throws -> SavedState? {
+    guard isValid() else { throw CancellationError() }
+    guard let db = connection, let sessionID else { throw RecordError.message("历史尚未就绪") }
+    guard var state = current else { return nil }
+    if let v4 { state.observation.v4.quality = v4 }
+    if let v6 { state.observation.v6.quality = v6 }
+    let savedAt = Date()
+    state.savedAt = savedAt
+    let signature = state.observation.fingerprint
+    try db.transaction {
+      guard isValid() else { throw CancellationError() }
+      if let active = state.activeRecordID,
+        let row = try db.rows(
+          "SELECT snapshot_json FROM history_records WHERE id=? AND kind='state' AND closed_at IS NULL",
+          [.integer(active)]
+        ).first,
+        let snapshotText = row["snapshot_json"],
+        var firstObs = try? jsonDecoder().decode(Observation.self, from: Data(snapshotText.utf8))
+      {
+        if let v4, firstObs.v4.address == state.observation.v4.address {
+          firstObs.v4.quality = v4
+        }
+        if let v6, firstObs.v6.address == state.observation.v6.address {
+          firstObs.v6.quality = v6
+        }
+        try db.execute(
+          "UPDATE history_records SET snapshot_json=?,search_text=? WHERE id=? AND kind='state' AND closed_at IS NULL",
+          [.text(try encodeString(firstObs)), .text(firstObs.searchText), .integer(active)])
+      }
+      try db.execute(
+        "INSERT INTO current_state(id,active_state_record_id,payload_json,signature,saved_at) VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET active_state_record_id=excluded.active_state_record_id,payload_json=excluded.payload_json,signature=excluded.signature,saved_at=excluded.saved_at",
+        [
+          state.activeRecordID.map(SQLValue.integer) ?? .null,
+          .text(try encodeString(state.observation)),
+          .text(signature), milliseconds(savedAt),
+        ])
+      try db.execute(
+        "UPDATE app_sessions SET last_checkpoint_at=? WHERE id=?",
+        [milliseconds(savedAt), .text(sessionID)])
+      guard isValid() else { throw CancellationError() }
+    }
     current = state
     return state
   }
@@ -525,7 +604,8 @@ public actor HistoryReader {
     + ["v4", "v6"].flatMap { f in
       [
         "address", "status", "last_confirmed_utc", "country", "province", "city", "organization",
-        "endpoint", "database_hash",
+        "endpoint", "database_hash", "network_type", "purity_score", "fraud_score", "asn",
+        "quality_organization", "quality_provider", "quality_flags",
       ].map { f + "_" + $0 }
     } + ["local_addresses", "gateways", "dns_partial", "proxy_configuration", "triggers"]
   private static func csvRow(_ record: HistoryRecord) -> [String] {
@@ -541,10 +621,19 @@ public actor HistoryReader {
       (o?.v4, record.confirmationSummary.lastConfirmedV4At),
       (o?.v6, record.confirmationSummary.lastConfirmedV6At),
     ] {
+      let q = p?.quality
+      let qConfirmed = q?.status == "confirmed"
       fields += [
         p?.address?.text ?? "", p?.status ?? "", time(confirmed), p?.geo?.country ?? "",
         p?.geo?.province ?? "", p?.geo?.city ?? "", p?.geo?.isp ?? "", p?.endpoint ?? "",
         p?.geo?.databaseHash ?? "",
+        qConfirmed ? (q?.networkType?.rawValue ?? "") : "",
+        qConfirmed ? (q?.purityScore.map(String.init) ?? "") : "",
+        qConfirmed ? (q?.fraudScore.map(String.init) ?? "") : "",
+        qConfirmed ? (q?.asn ?? "") : "",
+        qConfirmed ? (q?.organization ?? "") : "",
+        q?.provider ?? "",
+        qConfirmed ? (q?.attributeBadges.joined(separator: ";") ?? "") : "",
       ]
     }
     fields += [

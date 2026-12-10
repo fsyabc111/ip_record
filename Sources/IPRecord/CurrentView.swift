@@ -34,6 +34,104 @@ struct AddressText: View {
     ).frame(maxWidth: .infinity, alignment: .leading)
   }
 }
+struct IPQualityBadgeView: View {
+  let quality: IPQualityResult?
+  var checking = false
+  var history = false
+  var onRecheck: (() -> Void)?
+  private func typeIcon(_ type: IPNetworkType?) -> String {
+    switch type {
+    case .residential: "house.fill"
+    case .mobile: "antenna.radiowaves.left.and.right"
+    case .datacenter: "server.rack"
+    case .proxy: "shield.lefthalf.filled"
+    case .unknown, .none: "questionmark.circle"
+    }
+  }
+  private func typeColor(_ type: IPNetworkType?) -> Color {
+    PurityPalette.swiftUIColor(for: type)
+  }
+  private func purityColor(_ score: Int?) -> Color {
+    guard let score else { return .secondary }
+    return PurityPalette.swiftUIColor(for: PurityColorTier(score: score))
+  }
+  var body: some View {
+    if checking && !history {
+      HStack(spacing: 6) {
+        ProgressView().controlSize(.small)
+        Text("正在检测带宽质量与纯净度…").font(.caption).foregroundStyle(.secondary)
+      }
+      .padding(8)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    } else if let q = quality {
+      if q.status == "confirmed" {
+        VStack(alignment: .leading, spacing: 5) {
+          HStack(spacing: 6) {
+            Label(q.networkType?.label ?? "类型未知", systemImage: typeIcon(q.networkType))
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(typeColor(q.networkType))
+            Spacer()
+            if let score = q.purityScore {
+              Text("纯净度 \(score) · \(q.purityGrade)")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(purityColor(score))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(purityColor(score).opacity(0.14), in: Capsule())
+            }
+          }
+          let meta =
+            q.attributeBadges
+            + [[q.asn, q.organization].compactMap { $0 }.joined(separator: " ")].filter { !$0.isEmpty }
+          if !meta.isEmpty {
+            Text(meta.joined(separator: " · "))
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          HStack {
+            Text("质量来源：\(q.providerDisplayName) · \(displayTime(q.checkedAt))")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+              .help(fullTime(q.checkedAt))
+            Spacer()
+            if let onRecheck {
+              Button("复测", action: onRecheck)
+                .buttonStyle(.borderless)
+                .font(.caption2)
+                .disabled(checking)
+            }
+          }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+      } else if q.status == "failed" {
+        HStack(spacing: 6) {
+          Text("质量检测失败：\(errorText(q.error))" + (q.httpStatus.map { "（HTTP \($0)）" } ?? ""))
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+          Spacer()
+          if let onRecheck {
+            Button("重试", action: onRecheck)
+              .buttonStyle(.borderless)
+              .font(.caption2)
+              .disabled(checking)
+          }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+      }
+    } else if let onRecheck {
+      Button("检测带宽质量与纯净度", action: onRecheck)
+        .buttonStyle(.borderless)
+        .font(.caption)
+        .disabled(checking)
+    }
+  }
+}
 struct PublicAddressView: View {
   let probe: ProbeResult?
   let fresh: Bool
@@ -44,6 +142,8 @@ struct PublicAddressView: View {
   var summaryConfirmedAt: Date?
   var contextID = "先前观测"
   var inactiveMessage = "正在确认新网络出口"
+  var qualityChecking = false
+  var onRecheckQuality: (() -> Void)? = nil
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack {
@@ -61,6 +161,9 @@ struct PublicAddressView: View {
             if let isp = geo.isp { Text(isp).font(.caption).foregroundStyle(.secondary) }
             Text("归属地为估计").font(.caption2).foregroundStyle(.secondary)
           }
+          IPQualityBadgeView(
+            quality: p.quality, checking: qualityChecking, history: history,
+            onRecheck: (fresh && !history) ? onRecheckQuality : nil)
           Text("最近确认：\(displayTime(summaryConfirmedAt ?? p.completedAt))").font(.caption)
             .foregroundStyle(.secondary).help(fullTime(summaryConfirmedAt ?? p.completedAt))
           if !history && Date().timeIntervalSince(p.completedAt) > Double(interval + 30) {
@@ -89,6 +192,10 @@ struct PublicAddressView: View {
               }
               Text("仅代表先前记录，不是本轮成功确认").font(.caption2).foregroundStyle(.secondary)
               Text(known.geo?.location ?? "归属地未知").font(.caption)
+              if let q = known.quality, q.status == "confirmed" {
+                Text("\(q.networkType?.label ?? "类型未知") · \(q.purityScore.map { "纯净度 \($0)" } ?? "未评分")")
+                  .font(.caption2).foregroundStyle(.secondary)
+              }
               Text(known.contextID).font(.caption2).foregroundStyle(.secondary).textSelection(
                 .enabled)
             }.font(.caption)
@@ -226,14 +333,18 @@ struct CurrentView: View {
             probe: model.state.saved?.observation.v4, fresh: model.state.currentConfirmed,
             checking: model.state.checking, family: .v4, interval: model.interval,
             contextID: model.state.saved?.observation.contextID ?? "先前观测",
-            inactiveMessage: inactiveMessage)
+            inactiveMessage: inactiveMessage,
+            qualityChecking: model.state.qualityChecking,
+            onRecheckQuality: model.recheckQuality)
           Divider()
           DisclosureGroup("公网 IPv6 · \(v6Summary)") {
             PublicAddressView(
               probe: model.state.saved?.observation.v6, fresh: model.state.currentConfirmed,
               checking: model.state.checking, family: .v6, interval: model.interval,
               contextID: model.state.saved?.observation.contextID ?? "先前观测",
-              inactiveMessage: inactiveMessage
+              inactiveMessage: inactiveMessage,
+              qualityChecking: model.state.qualityChecking,
+              onRecheckQuality: model.recheckQuality
             ).padding(.top, 6)
           }
           let network = model.state.pendingNetwork ?? model.state.saved?.observation.network

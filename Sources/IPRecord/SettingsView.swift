@@ -60,6 +60,25 @@ struct SettingsView: View {
           Button("重试本地存储", action: model.retryStorage)
         }
       }
+      Section("带宽质量与纯净度") {
+        Toggle(
+          "公网 IP 变化时自动检测",
+          isOn: Binding(get: { model.qualityEnabled }, set: model.changeQualityEnabled))
+        Picker(
+          "检测服务",
+          selection: Binding(get: { model.qualityProvider }, set: model.changeQualityProvider)
+        ) {
+          ForEach(QualityProviderMode.allCases, id: \.rawValue) { mode in
+            Text(mode.label).tag(mode)
+          }
+        }
+        SecureField(
+          "ipapi.is API Key（可选）",
+          text: Binding(get: { model.ipapiKey }, set: model.changeIpapiKey))
+        Text(
+          "IPPure（my.ippure.com）与 IPQuery（api.ipquery.io）免 Key 开箱即用；如需使用 ipapi.is 每日 1,000 次免费额度，可填入其 API Key。同一公网 IP 复用缓存结果以节省配额，也可在菜单栏弹窗点击「复测」。"
+        ).font(.caption).foregroundStyle(.secondary)
+      }
       Section("归属数据库") {
         Text("ip2region · v3.18.0 · 全球 IPv4 / IPv6")
         ForEach(DatabaseIdentity.bundled, id: \.family.rawValue) { identity in
@@ -80,8 +99,9 @@ struct SettingsView: View {
       Section("关于") {
         Text("IP Record \(appVersion) · Apple Silicon")
         Text(ProcessInfo.processInfo.operatingSystemVersionString).font(.caption)
-        Text("单进程原生菜单栏应用。公网发现访问 ipify 及其备用回显端点；归属查询、配置和历史留在本机。DNS、代理和网关只是系统配置视图。").font(.caption)
-          .foregroundStyle(.secondary)
+        Text(
+          "单进程原生菜单栏应用。公网发现访问 ipify 及其备用回显端点；带宽质量与纯净度查询访问 IPPure、IPQuery 或 ipapi.is（开启时）；归属查询、配置和历史留在本机。DNS、代理和网关只是系统配置视图。"
+        ).font(.caption).foregroundStyle(.secondary)
       }
     }.formStyle(.grouped).frame(minWidth: 540, minHeight: 600)
       .onAppear { model.refreshLogin() }

@@ -7,6 +7,7 @@ public struct EngineState: Sendable {
   public var stopping = false
   public var storageError: String?
   public var checking = false
+  public var qualityChecking = false
   public var currentConfirmed = false
   public var saved: SavedState?
   public var pendingNetwork: NetworkSnapshot?
@@ -22,11 +23,27 @@ public struct EngineState: Sendable {
     if sleeping { return "睡眠中" }
     return "记录中"
   }
+  public var activeQuality: IPQualityResult? {
+    guard storageError == nil, !paused, !sleeping, !stopping, currentConfirmed,
+      let obs = saved?.observation
+    else { return nil }
+    if obs.v4.status == "confirmed", let q = obs.v4.quality, q.status == "confirmed" {
+      return q
+    }
+    if obs.v6.status == "confirmed", let q = obs.v6.quality, q.status == "confirmed" {
+      return q
+    }
+    return nil
+  }
+  public var purityTier: PurityColorTier? {
+    activeQuality?.purityScore.flatMap(PurityColorTier.init(score:))
+  }
 }
 public actor RecordingEngine {
   private let store: HistoryStore
   private let geo: GeoResolver
   private let probe: any IPProbing
+  private let qualityProbe: (any IPQualityProbing)?
   public nonisolated let epoch: EventEpoch
   private let snapshot: @Sendable (String) -> NetworkSnapshot
   private let update: @Sendable (EngineState) -> Void
@@ -34,6 +51,8 @@ public actor RecordingEngine {
   private let clock: @Sendable () -> TimeInterval
   private var events: NetworkEvents?
   private var state = EngineState()
+  private var qualityConfig: QualityConfig
+  private var qualityCache: [String: (result: IPQualityResult, checkedAt: TimeInterval)] = [:]
   private var contextID = UUID().uuidString
   private var contextFingerprint: String?
   private var interval: TimeInterval
@@ -48,6 +67,7 @@ public actor RecordingEngine {
   private var initialized = false
   public init(
     store: HistoryStore, geo: GeoResolver, probe: any IPProbing = PublicIPProbe(),
+    qualityProbe: (any IPQualityProbing)? = nil, qualityConfig: QualityConfig = QualityConfig(),
     epoch: EventEpoch = EventEpoch(), interval: TimeInterval = 300, systemEvents: Bool = true,
     clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
     snapshot: @escaping @Sendable (String) -> NetworkSnapshot = {
@@ -57,6 +77,8 @@ public actor RecordingEngine {
     self.store = store
     self.geo = geo
     self.probe = probe
+    self.qualityProbe = qualityProbe
+    self.qualityConfig = qualityConfig
     self.epoch = epoch
     self.interval = interval
     self.systemEvents = systemEvents
@@ -155,6 +177,85 @@ public actor RecordingEngine {
     interval = [300.0, 900.0, 1800.0].contains(seconds) ? seconds : 300
     if canCheck && round == nil { schedule(after: interval, reason: "timer") }
   }
+  public func setQualityConfig(_ config: QualityConfig) {
+    if config.mode != qualityConfig.mode || config.ipapiKey != qualityConfig.ipapiKey {
+      qualityCache.removeAll()
+    }
+    qualityConfig = config
+  }
+  private func reusableQuality(for address: IPAddress, previous: ProbeResult?) -> IPQualityResult? {
+    if let cached = qualityCache[address.text] {
+      if cached.result.status == "confirmed" { return cached.result }
+      if now - cached.checkedAt < 900 { return cached.result }
+    }
+    if let prev = previous, prev.address == address, let quality = prev.quality,
+      quality.status == "confirmed"
+    {
+      qualityCache[address.text] = (quality, now)
+      return quality
+    }
+    return nil
+  }
+  public func recheckQuality() async {
+    guard canCheck, let qualityProbe else { return }
+    if round != nil {
+      state.message = "正在检查网络出口，请稍候"
+      publish()
+      return
+    }
+    if state.qualityChecking { return }
+    guard let saved = state.saved else {
+      state.message = "当前暂无已确认的公网地址"
+      publish()
+      return
+    }
+    let v4Address = saved.observation.v4.status == "confirmed" ? saved.observation.v4.address : nil
+    let v6Address = saved.observation.v6.status == "confirmed" ? saved.observation.v6.address : nil
+    guard v4Address != nil || v6Address != nil else {
+      state.message = "当前暂无已确认的公网地址"
+      publish()
+      return
+    }
+    let stamp = epoch.value
+    let config = qualityConfig
+    state.qualityChecking = true
+    state.message = nil
+    publish()
+    async let q4Task: IPQualityResult? =
+      v4Address != nil ? await qualityProbe.probe(v4Address!, config: config) : nil
+    async let q6Task: IPQualityResult? =
+      v6Address != nil ? await qualityProbe.probe(v6Address!, config: config) : nil
+    let (q4, q6) = await (q4Task, q6Task)
+    guard canCheck, stamp == epoch.value, !Task.isCancelled else {
+      state.qualityChecking = false
+      publish()
+      return
+    }
+    if let v4Address, let q4, q4.status != "cancelled" {
+      qualityCache[v4Address.text] = (q4, now)
+    }
+    if let v6Address, let q6, q6.status != "cancelled" {
+      qualityCache[v6Address.text] = (q6, now)
+    }
+    do {
+      let counter = epoch
+      if let updated = try await store.updateQuality(
+        v4: q4?.status == "cancelled" ? nil : q4,
+        v6: q6?.status == "cancelled" ? nil : q6,
+        isValid: { counter.value == stamp })
+      {
+        state.saved = updated
+      }
+      state.qualityChecking = false
+      publish()
+    } catch is CancellationError {
+      state.qualityChecking = false
+      publish()
+    } catch {
+      state.qualityChecking = false
+      blockStorage(error)
+    }
+  }
   private func trigger(_ reason: String) { launch([reason]) }
   private func launch(_ reasons: Set<String>, unstable: Bool = false) {
     guard canCheck else { return }
@@ -228,6 +329,39 @@ public actor RecordingEngine {
       v4: results.0, v6: results.1)
     if let address = observation.v4.address { observation.v4.geo = await geo.lookup(address) }
     if let address = observation.v6.address { observation.v6.geo = await geo.lookup(address) }
+    if let qualityProbe, qualityConfig.enabled {
+      let prevV4 = state.saved?.observation.v4
+      let prevV6 = state.saved?.observation.v6
+      let v4Target =
+        observation.v4.status == "confirmed" ? observation.v4.address : nil
+      let v6Target =
+        observation.v6.status == "confirmed" ? observation.v6.address : nil
+      let cachedV4 = v4Target.flatMap { reusableQuality(for: $0, previous: prevV4) }
+      let cachedV6 = v6Target.flatMap { reusableQuality(for: $0, previous: prevV6) }
+      if let cachedV4 { observation.v4.quality = cachedV4 }
+      if let cachedV6 { observation.v6.quality = cachedV6 }
+      let needV4 = v4Target != nil && cachedV4 == nil
+      let needV6 = v6Target != nil && cachedV6 == nil
+      if needV4 || needV6 {
+        let config = qualityConfig
+        state.qualityChecking = true
+        publish()
+        async let q4: IPQualityResult? =
+          needV4 ? await qualityProbe.probe(v4Target!, config: config) : nil
+        async let q6: IPQualityResult? =
+          needV6 ? await qualityProbe.probe(v6Target!, config: config) : nil
+        let (res4, res6) = await (q4, q6)
+        state.qualityChecking = false
+        if let v4Target, let res4, res4.status != "cancelled" {
+          qualityCache[v4Target.text] = (res4, now)
+          observation.v4.quality = res4
+        }
+        if let v6Target, let res6, res6.status != "cancelled" {
+          qualityCache[v6Target.text] = (res6, now)
+          observation.v6.quality = res6
+        }
+      }
+    }
     guard canCheck, stamp == epoch.value, !Task.isCancelled else {
       finishRound(stale: true)
       return
@@ -255,6 +389,7 @@ public actor RecordingEngine {
   private func finishRound(stale: Bool, next: TimeInterval? = nil, reason: String = "timer") {
     round = nil
     state.checking = false
+    state.qualityChecking = false
     if !stale { lastFinished = now }
     publish()
     guard canCheck else { return }
@@ -296,6 +431,7 @@ public actor RecordingEngine {
     firstEvent = nil
     state.currentConfirmed = false
     state.checking = false
+    state.qualityChecking = false
     state.pendingNetwork = nil
     contextFingerprint = nil
     contextID = UUID().uuidString

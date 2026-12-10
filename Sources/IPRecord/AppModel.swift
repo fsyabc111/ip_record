@@ -13,6 +13,9 @@ import SwiftUI
   @Published var loginDescription = "正在读取系统状态"
   @Published var loginError: String?
   @Published var interval: Int
+  @Published var qualityEnabled: Bool
+  @Published var qualityProvider: QualityProviderMode
+  @Published var ipapiKey: String
   @Published var actionError: String?
   @Published var exportMessage: String?
   @Published var exportRunning = false
@@ -27,8 +30,12 @@ import SwiftUI
   var showHistory: () -> Void = {}
   var showSettings: () -> Void = {}
   var quit: () -> Void = {}
+  var currentQualityConfig: QualityConfig {
+    QualityConfig(enabled: qualityEnabled, mode: qualityProvider, ipapiKey: ipapiKey)
+  }
   lazy var engine: RecordingEngine = RecordingEngine(
-    store: store, geo: geo, interval: TimeInterval(interval),
+    store: store, geo: geo, qualityProbe: IPQualityProbe(), qualityConfig: currentQualityConfig,
+    interval: TimeInterval(interval),
     update: { [weak self] value in
       Task { @MainActor in if let self, value.revision >= self.state.revision { self.state = value }
       }
@@ -39,6 +46,10 @@ import SwiftUI
     interval =
       [300, 900, 1800].contains(defaults.integer(forKey: "checkInterval"))
       ? defaults.integer(forKey: "checkInterval") : 300
+    qualityEnabled = defaults.object(forKey: "qualityEnabled") as? Bool ?? true
+    qualityProvider =
+      defaults.string(forKey: "qualityProvider").flatMap(QualityProviderMode.init) ?? .auto
+    ipapiKey = defaults.string(forKey: "ipapiKey") ?? ""
     let url = directory.appendingPathComponent("history.sqlite")
     store = HistoryStore(url: url)
     reader = HistoryReader(url: url)
@@ -116,10 +127,29 @@ import SwiftUI
     defaults.set(value, forKey: "checkInterval")
     Task { await engine.setInterval(TimeInterval(value)) }
   }
+  func changeQualityEnabled(_ enabled: Bool) {
+    qualityEnabled = enabled
+    defaults.set(enabled, forKey: "qualityEnabled")
+    let config = currentQualityConfig
+    Task { await engine.setQualityConfig(config) }
+  }
+  func changeQualityProvider(_ mode: QualityProviderMode) {
+    qualityProvider = mode
+    defaults.set(mode.rawValue, forKey: "qualityProvider")
+    let config = currentQualityConfig
+    Task { await engine.setQualityConfig(config) }
+  }
+  func changeIpapiKey(_ key: String) {
+    ipapiKey = key
+    defaults.set(key, forKey: "ipapiKey")
+    let config = currentQualityConfig
+    Task { await engine.setQualityConfig(config) }
+  }
   func retryStorage() {
     if let retryStartup { retryStartup() } else { Task { await engine.retryStorage() } }
   }
   func checkNow() { Task { await engine.checkNow() } }
+  func recheckQuality() { Task { await engine.recheckQuality() } }
   func clearHistory() {
     let alert = NSAlert()
     alert.messageText = "清空全部历史？"
@@ -236,5 +266,9 @@ func errorText(_ code: String?) -> String {
     "authentication": "需要网络或代理认证", "oversized": "服务响应过长", "invalidAddress": "服务返回了无效地址",
     "familyMismatch": "服务返回地址族不符", "redirect": "服务重定向已拒绝", "cachedResponse": "缓存响应未用于更新确认",
     "cancelled": "检查已取消", "noEndpoint": "未配置查询端点",
+    "rateLimited": "请求频率受限", "addressMismatch": "返回地址与当前出口不符",
+    "missingApiKey": "未配置 ipapi.is API Key", "invalidApiKey": "ipapi.is API Key 无效",
+    "incompleteData": "服务未返回完整风险字段", "invalidResponse": "服务返回数据无法解析",
+    "nonPublic": "非公网地址无法检测",
   ][code] ?? code
 }

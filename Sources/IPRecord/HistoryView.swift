@@ -103,8 +103,8 @@ struct HistoryView: View {
             Text($0).tag($0)
           }
         }.frame(width: 190)
-        TextField("搜索 IP、地区、接口…", text: $search).textFieldStyle(.roundedBorder).accessibilityLabel(
-          "搜索历史")
+        TextField("搜索 IP、地区、接口、家宽/机房…", text: $search).textFieldStyle(.roundedBorder)
+          .accessibilityLabel("搜索历史")
         Button("刷新") { history.load(filter) }.disabled(history.loading)
         Menu("导出…") {
           Toggle("导出全部历史", isOn: $exportAll)
@@ -155,7 +155,10 @@ struct HistoryView: View {
               }.width(min: 115, ideal: 120)
               TableColumn("归属地") { row in
                 Text(row.firstObservation?.v4.geo?.location ?? "—").font(.caption)
-              }.width(min: 100, ideal: 150)
+              }.width(min: 100, ideal: 140)
+              TableColumn("IP 质量") { row in
+                Text(row.firstObservation?.v4.quality?.compactSummary ?? "—").font(.caption)
+              }.width(min: 85, ideal: 100)
             }.frame(minWidth: 500)
             HStack {
               Text("已显示 \(history.rows.count) / \(history.total) 条").font(.caption).foregroundStyle(
@@ -251,10 +254,23 @@ struct HistoryDetail: View {
             }
             ForEach([Family.v4, .v6], id: \.rawValue) { f in
               let geo = f == .v4 ? o.v4.geo : o.v6.geo
+              let q = f == .v4 ? o.v4.quality : o.v6.quality
               Text("\(f.label) 归属库：ip2region v3.18.0\nSHA-256：\(geo?.databaseHash ?? "未查询")")
               Text(
                 "国家：\(geo?.country ?? "数据库未提供")\n省／地区：\(geo?.province ?? "数据库未提供")\n城市：\(geo?.city ?? "数据库未提供")\n组织：\(geo?.isp ?? "数据库未提供")"
               )
+              if let q {
+                if q.status == "confirmed" {
+                  let flags = q.attributeBadges.isEmpty ? "无" : q.attributeBadges.joined(separator: "、")
+                  Text(
+                    "\(f.label) 带宽质量：\(q.networkType?.label ?? "未知") · 纯净度 \(q.purityScore.map(String.init) ?? "—")（\(q.purityGrade)）\n来源：\(q.providerDisplayName)\(q.endpoint.map { " (\($0))" } ?? "")\nASN：\(q.asn ?? "未提供") · 组织：\(q.organization ?? "未提供")\n风险标记：\(flags) · 欺诈分：\(q.fraudScore.map(String.init) ?? "—")\n质量检测时间：\(fullTime(q.checkedAt))"
+                  )
+                } else {
+                  Text(
+                    "\(f.label) 带宽质量：\(q.status)（\(errorText(q.error))）· 来源：\(q.providerDisplayName)"
+                  )
+                }
+              }
             }
           }.font(.caption).textSelection(.enabled).padding(.top, 6)
         }

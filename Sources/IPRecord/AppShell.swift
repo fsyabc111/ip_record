@@ -180,21 +180,38 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
     NSApp.mainMenu = main
   }
+  private func statusImage(symbol: String, tier: PurityColorTier?, description: String) -> NSImage? {
+    guard let base = NSImage(systemSymbolName: symbol, accessibilityDescription: description) else {
+      return nil
+    }
+    guard let tier else {
+      base.isTemplate = true
+      return base
+    }
+    let config = NSImage.SymbolConfiguration(paletteColors: [PurityPalette.nsColor(for: tier)])
+    let colored = base.withSymbolConfiguration(config) ?? base
+    colored.isTemplate = false
+    return colored
+  }
   private func updateIcon() {
     guard statusItem != nil, model != nil else { return }
     let state = model.state
-    let name =
+    let symbol =
       state.storageError != nil
       ? "exclamationmark.triangle" : (state.paused ? "pause.circle" : "network")
-    if statusItem.button?.image?.name() != NSImage.Name(name) {
-      let image = NSImage(
-        systemSymbolName: name, accessibilityDescription: "IP Record · " + model.displayTitle)
-      image?.isTemplate = true
-      image?.setName(name)
+    let tier = symbol == "network" ? state.purityTier : nil
+    let iconKey = symbol + ":" + (tier?.rawValue ?? "neutral")
+    var summary = "IP Record · " + model.displayTitle
+    if let q = state.activeQuality, let score = q.purityScore {
+      summary += " · \(q.networkType?.label ?? "IP") · 纯净度 \(score)"
+    }
+    if statusItem.button?.image?.name() != NSImage.Name(iconKey) {
+      let image = statusImage(symbol: symbol, tier: tier, description: summary)
+      image?.setName(iconKey)
       statusItem.button?.image = image
     }
-    statusItem.button?.toolTip = "IP Record · " + model.displayTitle
-    statusItem.button?.setAccessibilityLabel("IP Record · " + model.displayTitle)
+    statusItem.button?.toolTip = summary
+    statusItem.button?.setAccessibilityLabel(summary)
   }
   @objc private func closeWindow() {
     let window =
